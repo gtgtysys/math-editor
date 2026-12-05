@@ -106,6 +106,8 @@ export function layout(tree,size,fontFor,edits={},layoutVersion=2){
   function kern(left,right,s,fontRole){if(!left||!right)return 0;const a=edits[left.id]?.text??left.value,b=edits[right.id]?.text??right.value;if(!a||!b)return 0;const f=fontFor(a.at(-1),edits[left.id]?.font,fontRole);if(f!==fontFor(b[0],edits[right.id]?.font,fontRole))return 0;return f.getKerningValue(f.charToGlyph(a.at(-1)),f.charToGlyph(b[0]))*s/f.unitsPerEm;}
   function glyph(n,s,value=n.value,fontRole){
     const edit=edits[n.id]||{},text=edit.text??value;
+    if(edit.fontSizeRatio!==undefined)s=size*edit.fontSizeRatio;
+    else if(edit.fontSize!==undefined)s=edit.fontSize*96/72;
     let x=0,paths=[],a=0,d=0,inkLeft=0,inkRight=0;const fontNames=new Set();
     for(const c of text){const font=fontFor(c,edit.font,fontRole),g=font.charToGlyph(c),p=g.getPath(x,0,s),bb=p.getBoundingBox(),names=font.names||{},fontName=names.fullName?.en||Object.values(names.fullName||{})[0]||names.fontFamily?.en||Object.values(names.fontFamily||{})[0];if(fontName)fontNames.add(fontName);paths.push(p.toPathData(4));a=Math.max(a,-bb.y1);d=Math.max(d,bb.y2);inkLeft=Math.min(inkLeft,bb.x1);inkRight=Math.max(inkRight,bb.x2);x+=(g.advanceWidth||font.unitsPerEm*.5)*s/font.unitsPerEm;}
     const w=Math.max(x,s*.1);
@@ -216,6 +218,8 @@ export function validateProject(p){
   const edits={};for(const [k,e]of Object.entries(p.edits)){
     if(!/^n\d+$/.test(k)||!e||typeof e!=='object'||Array.isArray(e))throw Error('文字データが不正です。');
     if(e.x!==undefined&&!number(e.x,-5000,5000)||e.y!==undefined&&!number(e.y,-5000,5000)||e.color!==undefined&&!color(e.color)||e.text!==undefined&&(typeof e.text!=='string'||e.text.length>24))throw Error('文字の設定が不正です。');
+    if(e.fontSize!==undefined&&!number(e.fontSize,2,144))throw Error('文字サイズが不正です。');
+    if(e.fontSizeRatio!==undefined&&!number(e.fontSizeRatio,2/144,18))throw Error('文字サイズの比率が不正です。');
     if(e.font!==undefined&&(typeof e.font!=='string'||e.font.length>160))throw Error('文字フォントが不正です。');edits[k]={...e};
   }
   if(p.layoutVersion!==undefined&&![1,2].includes(p.layoutVersion))throw Error('組版バージョンが未対応です。');

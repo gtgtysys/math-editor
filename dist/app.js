@@ -2,6 +2,7 @@ import {fontId,savedFonts,saveFont} from './browser-fonts.js';
 import {mapNamedSymbols} from './font-symbols.js';
 import {vectorDataPath,projectFromVectorPath} from './vector-data.js';
 import {parse,layout,validateProject} from './engine.js';
+import {readPptxEquations} from './mathtype.js';
 import {embedPNG,extractPNG} from './png.js';
 import {interpret} from './providers.js';
 import {remapEdits,OFFICE_COLORS,NEUTRALS,fontPriority,isMathSymbol,insertAfterSelection,transformSelection,encodeProject,decodeProject} from './editing.js';
@@ -121,6 +122,7 @@ action('copy',async()=>{
 });
 action('saveProject',()=>{if(invalid)throw Error('数式を確認してから保存してください。');download(new Blob([JSON.stringify(state,null,2)],{type:'application/json'}),'formula.ceol.json');toast('編集データを保存しました。');});
 async function importFile(file){
+  if(file?.name.toLowerCase().endsWith('.pptx')){await importMathTypePptx(file);return;}
   if(!file)return;if(file.size>15*1024*1024)throw Error('15MB以下の画像・編集データを選んでください。');
   let project=null;const extension=file.name.split('.').pop().toLowerCase();
   if(extension==='json')project=JSON.parse(await file.text());
@@ -131,10 +133,44 @@ async function importFile(file){
   if(!['png','jpg','jpeg','webp'].includes(extension)&&!/^image\/(png|jpeg|webp)$/.test(file.type))throw Error('PNG・JPEG・WebP・SVG・編集用JSONを選んでください。');
   attachedImage=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(Error('画像を読み込めませんでした。'));reader.readAsDataURL(file);});$('imagePreview').hidden=false;document.querySelector('#imagePreview img').src=attachedImage;toast('編集情報のない画像を添付しました。AIで読み取る場合は「数式に変換」を使ってください。');
 }
+async function importMathTypePptx(file){
+ if(file.size>50e6)throw Error('PPTXは50MB以下にしてください。');
+ const entries=await readPptxEquations(await file.arrayBuffer()),dialog=document.createElement('dialog');
+ const heading=document.createElement('h2');heading.textContent='MathType数式を選択';dialog.append(heading);
+ const note=document.createElement('p');note.textContent='数式・文字色・フォント・文字サイズを読み込みます。配置は再計算するため、元の見た目と差が出る場合があります。';dialog.append(note);
+ for(const entry of entries){const section=document.createElement('section');section.style.cssText='border-top:1px solid #ddd;padding:12px 0';const title=document.createElement('strong');title.textContent=entry.label;section.append(title);const detail=document.createElement('p');detail.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere';detail.textContent=entry.error||entry.project.source;section.append(detail);
+  if(entry.project){
+   const warning=document.createElement('p');warning.textContent=entry.warnings.join('\n');warning.style.whiteSpace='pre-wrap';section.append(warning);
+   const button=document.createElement('button');button.textContent='この数式を読み込む';
+   button.onclick=async()=>{
+    const buttons=[...dialog.querySelectorAll('button')];
+    buttons.forEach(b=>b.disabled=true);
+    const preventClose=e=>e.preventDefault();
+    dialog.addEventListener('cancel',preventClose);
+    try{await restoreProject(entry.project,'MathType数式を読み込みました。');dialog.close();}
+    catch(e){detail.textContent=e.message;detail.setAttribute('role','alert');}
+    finally{dialog.removeEventListener('cancel',preventClose);buttons.forEach(b=>b.disabled=false);}
+   };
+   section.append(button);
+  }
+  dialog.append(section);
+ }
+ const close=document.createElement('button');close.textContent='閉じる';close.onclick=()=>dialog.close();dialog.append(close);dialog.style.cssText='max-width:760px;width:90vw;max-height:85vh;overflow:auto';dialog.addEventListener('close',()=>dialog.remove());document.body.append(dialog);dialog.showModal();
+}
 $('importBtn').onclick=()=>$('fileInput').click();$('fileInput').onchange=async e=>{try{await importFile(e.target.files[0]);}catch(e){toast(e.message);}finally{$('fileInput').value='';}};
 $('clearImage').onclick=()=>{attachedImage=null;$('imagePreview').hidden=true;document.querySelector('#imagePreview img').removeAttribute('src');};
 $('stage').addEventListener('dragover',e=>{e.preventDefault();});$('stage').addEventListener('drop',async e=>{e.preventDefault();try{await importFile(e.dataTransfer.files[0]);}catch(e){toast(e.message);}});
-async function restoreProject(project){const valid=validateProject(project),missing=[];for(const id of [...new Set([valid.font,...Object.values(valid.edits).map(e=>e.font).filter(Boolean)])]){try{await ensureFont(id);}catch{missing.push(id);if(!fontCatalog.has(id))fontCatalog.set(id,{id,label:`未導入：${id}`,missing:true});}}await prepareFonts(false);layout(parse(valid.source,valid.layoutVersion??1),valid.fontSize*96/72,(c,font)=>fontForState(c,valid,font),valid.edits,valid.layoutVersion??1);setState(valid);toast(missing.length?'数式と配置を復元しました。未導入フォントは代替表示です。':'数式と文字の調整位置を復元しました。');}
+async function restoreProject(project,message='数式と文字の調整位置を復元しました。'){
+ const valid=validateProject(project),missing=[];
+ for(const id of new Set([valid.font,...Object.values(valid.edits).map(e=>e.font).filter(Boolean)])){
+  try{await ensureFont(id);}
+  catch{missing.push(id);if(!fontCatalog.has(id))fontCatalog.set(id,{id,label:`未導入：${id}`,missing:true});}
+ }
+ await prepareFonts(false);
+ layout(parse(valid.source,valid.layoutVersion??1),valid.fontSize*96/72,(c,font,role)=>fontForState(c,valid,font,role),valid.edits,valid.layoutVersion??1);
+ setState(valid);
+ toast(message+(missing.length?'未導入フォントは代替表示です。':''));
+}
 async function pasteNative(){const result=await nativeRequest('paste');if(result.project){await restoreProject(JSON.parse(result.project));return;}if(result.svg){const doc=new DOMParser().parseFromString(result.svg,'image/svg+xml');const meta=doc.querySelector('metadata#ceol-formula');let project=meta?JSON.parse(meta.textContent):null;if(!project)for(const path of doc.querySelectorAll('path[d]')){project=projectFromVectorPath(path.getAttribute('d'));if(project)break;}if(project){await restoreProject(project);return;}}if(result.image){const blob=await (await fetch(result.image)).blob();await importFile(new File([blob],'pasted.png',{type:'image/png'}));return;}throw Error('貼り付けできる画像がありません。');}
 action('pasteImage',async()=>{if(nativeClipboard)return pasteNative();if(!navigator.clipboard?.read)throw Error('Ctrl+Vで貼り付けるか、PPTからPNGを保存して読み込んでください。');const items=await navigator.clipboard.read();for(const item of items){if(item.types.includes('text/plain')){const p=decodeProject(await(await item.getType('text/plain')).text());if(p){await restoreProject(p);return;}}for(const type of item.types.filter(t=>t.startsWith('image/'))){const blob=await item.getType(type);await importFile(new File([blob],type==='image/svg+xml'?'pasted.svg':'pasted.png',{type}));return;}}throw Error('画像がありません。PPTで画像や図形を選択してコピーしてください。');});
 document.addEventListener('paste',async e=>{const text=e.clipboardData.getData('text/plain'),file=Array.from(e.clipboardData.items).find(i=>i.type.startsWith('image/'))?.getAsFile();if(text.startsWith('CEOL_FORMULA_V1:')){e.preventDefault();try{await restoreProject(decodeProject(text));}catch(e){toast(e.message);}return;}if(file){e.preventDefault();try{if(nativeClipboard)await pasteNative();else await importFile(file);}catch(e){toast(e.message);}return;}if(!['INPUT','TEXTAREA'].includes(e.target.tagName)&&nativeClipboard){e.preventDefault();try{await pasteNative();}catch(e){toast(e.message);}}});
